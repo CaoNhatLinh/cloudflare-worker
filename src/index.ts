@@ -1,10 +1,15 @@
 interface Env {
-    // Multiple Gemini API Keys for rotation
+    // Multiple Gemini API Keys for rotation (up to 10)
     GEMINI_KEY_1?: string;
     GEMINI_KEY_2?: string;
     GEMINI_KEY_3?: string;
     GEMINI_KEY_4?: string;
     GEMINI_KEY_5?: string;
+    GEMINI_KEY_6?: string;
+    GEMINI_KEY_7?: string;
+    GEMINI_KEY_8?: string;
+    GEMINI_KEY_9?: string;
+    GEMINI_KEY_10?: string;
     // Legacy single key (backward compatible)
     GEMINI_API_KEY?: string;
     WORKER_SECRET: string;
@@ -23,6 +28,11 @@ function getApiKeys(env: Env): string[] {
         env.GEMINI_KEY_3,
         env.GEMINI_KEY_4,
         env.GEMINI_KEY_5,
+        env.GEMINI_KEY_6,
+        env.GEMINI_KEY_7,
+        env.GEMINI_KEY_8,
+        env.GEMINI_KEY_9,
+        env.GEMINI_KEY_10,
         env.GEMINI_API_KEY, // Backward compatible with single key
     ].filter((key): key is string => Boolean(key));
 
@@ -159,8 +169,10 @@ async function handleGenerateContentWithRotation(request: Request, env: Env, pat
                 body: body
             });
 
-            // If not quota exceeded, return response (success or other error)
-            if (response.status !== 429) {
+            // Retry with next key on quota exceeded (429) or invalid/leaked key (403)
+            const shouldRetryWithNextKey = response.status === 429 || response.status === 403;
+
+            if (!shouldRetryWithNextKey) {
                 const data = await response.text();
                 return new Response(data, {
                     status: response.status,
@@ -172,9 +184,10 @@ async function handleGenerateContentWithRotation(request: Request, env: Env, pat
                 });
             }
 
-            // Quota exceeded, log and try next key
-            console.log(`Key ${keysTriedCount}/${keys.length} quota exceeded, trying next...`);
-            lastError = await response.json();
+            // Error with this key, log and try next
+            const errorType = response.status === 429 ? 'quota exceeded' : 'invalid/leaked';
+            console.log(`Key ${keysTriedCount}/${keys.length} ${errorType}, trying next...`);
+            lastError = await response.json().catch(() => ({ status: response.status }));
 
         } catch (error: any) {
             console.error(`Key ${keysTriedCount} error:`, error.message);
