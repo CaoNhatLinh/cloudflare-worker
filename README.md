@@ -62,5 +62,5 @@ Chỉnh sửa `wrangler.toml` để thêm các domain được phép:
 
 ```toml
 [vars]
-ALLOWED_ORIGINS = "http://localhost:3000,http://localhost:5173,https://your-domain.com"
+ALLOWED_ORIGINS = "https://localhost:3000,https://localhost:5173,https://your-domain.com"
 ```

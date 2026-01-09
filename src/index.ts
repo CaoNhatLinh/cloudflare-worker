@@ -1,10 +1,45 @@
 interface Env {
-    GEMINI_API_KEY: string;
+    // Multiple Gemini API Keys for rotation
+    GEMINI_KEY_1?: string;
+    GEMINI_KEY_2?: string;
+    GEMINI_KEY_3?: string;
+    GEMINI_KEY_4?: string;
+    GEMINI_KEY_5?: string;
+    // Legacy single key (backward compatible)
+    GEMINI_API_KEY?: string;
     WORKER_SECRET: string;
     ALLOWED_ORIGINS: string;
 }
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com';
+
+/**
+ * Get all available API keys from environment
+ */
+function getApiKeys(env: Env): string[] {
+    const keys = [
+        env.GEMINI_KEY_1,
+        env.GEMINI_KEY_2,
+        env.GEMINI_KEY_3,
+        env.GEMINI_KEY_4,
+        env.GEMINI_KEY_5,
+        env.GEMINI_API_KEY, // Backward compatible with single key
+    ].filter((key): key is string => Boolean(key));
+
+    return keys;
+}
+
+/**
+ * Shuffle array randomly for fair key distribution
+ */
+function shuffleArray<T>(array: T[]): T[] {
+    const shuffled = [...array];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    return shuffled;
+}
 
 export default {
     async fetch(request: Request, env: Env): Promise<Response> {
@@ -29,11 +64,11 @@ export default {
             }
 
             if (path.includes(':generateContent') && request.method === 'POST') {
-                return await handleGenerateContent(request, env, path);
+                return await handleGenerateContentWithRotation(request, env, path);
             }
 
             if (path.includes(':streamGenerateContent') && request.method === 'POST') {
-                return await handleGenerateContent(request, env, path);
+                return await handleGenerateContentWithRotation(request, env, path);
             }
 
             return new Response(JSON.stringify({ error: 'Not Found' }), {
@@ -72,7 +107,15 @@ function validateRequest(request: Request, env: Env): { valid: boolean; error?: 
 }
 
 async function handleListModels(request: Request, env: Env): Promise<Response> {
-    const geminiUrl = `${GEMINI_API_BASE}/v1/models?key=${env.GEMINI_API_KEY}`;
+    const keys = getApiKeys(env);
+    if (keys.length === 0) {
+        return new Response(JSON.stringify({ error: 'No API keys configured' }), {
+            status: 500,
+            headers: getCorsHeaders(request, env)
+        });
+    }
+
+    const geminiUrl = `${GEMINI_API_BASE}/v1/models?key=${keys[0]}`;
 
     const response = await fetch(geminiUrl, {
         method: 'GET',
@@ -87,24 +130,67 @@ async function handleListModels(request: Request, env: Env): Promise<Response> {
     });
 }
 
-async function handleGenerateContent(request: Request, env: Env, path: string): Promise<Response> {
-    const geminiUrl = `${GEMINI_API_BASE}${path}?key=${env.GEMINI_API_KEY}`;
+/**
+ * Handle generate content with automatic key rotation on quota exceeded
+ */
+async function handleGenerateContentWithRotation(request: Request, env: Env, path: string): Promise<Response> {
+    const keys = getApiKeys(env);
+
+    if (keys.length === 0) {
+        return new Response(JSON.stringify({ error: 'No API keys configured' }), {
+            status: 500,
+            headers: getCorsHeaders(request, env)
+        });
+    }
+
     const body = await request.text();
+    const shuffledKeys = shuffleArray(keys);
+    let lastError: any = null;
+    let keysTriedCount = 0;
 
-    const response = await fetch(geminiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: body
-    });
+    for (const apiKey of shuffledKeys) {
+        keysTriedCount++;
+        const geminiUrl = `${GEMINI_API_BASE}${path}?key=${apiKey}`;
 
-    const data = await response.text();
+        try {
+            const response = await fetch(geminiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: body
+            });
 
-    return new Response(data, {
-        status: response.status,
-        headers: {
-            ...getCorsHeaders(request, env),
-            'Content-Type': response.headers.get('Content-Type') || 'application/json'
+            // If not quota exceeded, return response (success or other error)
+            if (response.status !== 429) {
+                const data = await response.text();
+                return new Response(data, {
+                    status: response.status,
+                    headers: {
+                        ...getCorsHeaders(request, env),
+                        'Content-Type': response.headers.get('Content-Type') || 'application/json',
+                        'X-Keys-Tried': keysTriedCount.toString()
+                    }
+                });
+            }
+
+            // Quota exceeded, log and try next key
+            console.log(`Key ${keysTriedCount}/${keys.length} quota exceeded, trying next...`);
+            lastError = await response.json();
+
+        } catch (error: any) {
+            console.error(`Key ${keysTriedCount} error:`, error.message);
+            lastError = { error: error.message };
         }
+    }
+
+    // All keys exhausted
+    return new Response(JSON.stringify({
+        error: 'All API keys quota exceeded',
+        keysAvailable: keys.length,
+        keysTried: keysTriedCount,
+        details: lastError
+    }), {
+        status: 429,
+        headers: getCorsHeaders(request, env)
     });
 }
 
